@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>机房站点密度分析系统 - 星云智能算法版</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/@turf/turf@6/turf.min.js"></script>
+    <script src="https://unpkg.com/xlsx/dist/xlsx.full.min.js"></script>
+    <style>
+        :root {
+            --accent-blue: #00a8ff;
+            --accent-red: #ff4d4d;
+            --accent-yellow: #fbc531;
+            --panel-bg: rgba(255, 255, 255, 0.85);
+            --card-shadow: 0 20px 50px rgba(0, 0, 0, 0.2);
+            --glass-border: 1px solid rgba(255, 255, 255, 0.6);
+        }
+
+        body, html { margin: 0; padding: 0; height: 100%; font-family: 'Inter', -apple-system, "Microsoft YaHei", sans-serif; overflow: hidden; background: #000; }
+        #map { width: 100%; height: 100%; }
+
+        /* 沉浸式控制面板 */
+        #panel-container {
+            position: absolute; top: 24px; right: 24px; z-index: 1000;
+            transition: all 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+
+        #panel {
+            background: var(--panel-bg);
+            backdrop-filter: blur(30px) saturate(200%);
+            -webkit-backdrop-filter: blur(30px) saturate(200%);
+            padding: 28px; border-radius: 28px;
+            box-shadow: var(--card-shadow);
+            width: 320px; max-height: 85vh;
+            border: var(--glass-border);
+            transition: all 0.5s ease;
+            display: flex; flex-direction: column; gap: 24px;
+        }
+
+        #panel-container.collapsed #panel {
+            opacity: 0; transform: scale(0.9) translateY(-30px);
+            pointer-events: none;
+        }
+
+        #panel-toggle {
+            position: absolute; top: 0; right: 0;
+            width: 60px; height: 60px;
+            background: white; color: #2f3640; border-radius: 20px;
+            display: flex; align-items: center; justify-content: center;
+            cursor: pointer; box-shadow: 0 10px 25px rgba(0,0,0,0.15);
+            transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+            opacity: 0; transform: scale(0.5) rotate(-45deg);
+            font-size: 28px; border: var(--glass-border);
+        }
+
+        #panel-container.collapsed #panel-toggle {
+            opacity: 1; transform: scale(1) rotate(0deg);
+        }
+
+        h3 { margin: 0; color: #2f3640; font-size: 22px; font-weight: 900; letter-spacing: -0.8px; text-align: left; }
+        
+        .btn-group { display: flex; flex-direction: column; gap: 14px; }
+        button {
+            padding: 16px; border: none; border-radius: 16px; cursor: pointer;
+            font-weight: 800; transition: all 0.3s ease; font-size: 14px;
+            display: flex; align-items: center; justify-content: center; gap: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.08);
+        }
+        .btn-template { background: var(--accent-yellow); color: #44340f; }
+        .btn-import { background: var(--accent-blue); color: white; }
+        .btn-test { background: #4cd137; color: white; }
+        button:hover { transform: translateY(-4px); box-shadow: 0 12px 25px rgba(0,0,0,0.15); }
+
+        .map-switcher {
+            display: flex; background: rgba(0,0,0,0.06); padding: 5px; border-radius: 14px; gap: 5px;
+        }
+        .map-opt {
+            flex: 1; font-size: 12px; padding: 10px; text-align: center;
+            border-radius: 10px; cursor: pointer; transition: 0.3s; font-weight: 700; color: #718093;
+        }
+        .map-opt.active { background: white; color: #2f3640; box-shadow: 0 4px 12px rgba(0,0,0,0.1); }
+
+        .legend { font-size: 13px; display: flex; flex-direction: column; gap: 12px; background: rgba(255,255,255,0.4); padding: 15px; border-radius: 18px; }
+        .legend-item { display: flex; align-items: center; gap: 14px; color: #2f3640; font-weight: 700; }
+        .color-box { width: 16px; height: 16px; border-radius: 50%; border: 2.5px solid white; box-shadow: 0 0 10px rgba(0,0,0,0.15); }
+
+        /* 智能数据卡片 */
+        #tooltip {
+            position: fixed; pointer-events: none; 
+            background: rgba(255, 255, 255, 0.96);
+            backdrop-filter: blur(25px); color: #2f3640; 
+            padding: 24px; border-radius: 28px;
+            font-size: 14px; z-index: 2000; display: none; 
+            box-shadow: 0 30px 70px rgba(0,0,0,0.3); 
+            min-width: 280px; border: var(--glass-border);
+            animation: tooltip-in 0.4s cubic-bezier(0.23, 1, 0.32, 1);
+        }
+        @keyframes tooltip-in { from { opacity: 0; transform: translateY(20px) scale(0.9); } to { opacity: 1; transform: translateY(0) scale(1); } }
+        
+        .tooltip-addr { font-weight: 900; font-size: 17px; color: var(--accent-blue); margin-bottom: 6px; line-height: 1.3; letter-spacing: -0.5px; }
+        .tooltip-subaddr { font-size: 12px; color: #718093; margin-bottom: 16px; font-weight: 700; opacity: 0.8; }
+        .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 16px; }
+        .stat-card { background: rgba(0,0,0,0.06); padding: 14px; border-radius: 20px; text-align: center; border: 1px solid rgba(255,255,255,0.5); }
+        .stat-val { font-size: 22px; font-weight: 900; display: block; margin-bottom: 2px; }
+        .stat-label { font-size: 10px; color: #718093; text-transform: uppercase; font-weight: 800; letter-spacing: 1px; }
+
+        #loader {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(255,255,255,0.9); backdrop-filter: blur(20px);
+            display: none; justify-content: center; align-items: center; z-index: 3000; flex-direction: column;
+        }
+        .spinner { width: 56px; height: 56px; border: 6px solid #f3f3f3; border-top: 6px solid var(--accent-blue); border-radius: 50%; animation: spin 1s cubic-bezier(0.68, -0.55, 0.265, 1.55) infinite; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        
+        #status-bar { font-size: 11px; color: #718093; text-align: center; font-weight: 700; opacity: 0.6; }
+    </style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<div id="panel-container">
+    <div id="panel">
+        <h3>星云智能分析</h3>
+        
+        <div class="map-switcher" id="mapSwitcher">
+            <div class="map-opt active" onclick="switchMap('标准')">标准</div>
+            <div class="map-opt" onclick="switchMap('卫星')">卫星</div>
+            <div class="map-opt" onclick="switchMap('深色')">深色</div>
+        </div>
+
+        <div class="btn-group">
+            <button class="btn-import" onclick="document.getElementById('fileInput').click()">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                智能导入并修正
+            </button>
+            <button class="btn-template" onclick="downloadTemplate()">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+                下载多Sheet模板
+            </button>
+            <button class="btn-test" onclick="generateTestData()">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
+                生成模拟数据
+            </button>
+            <input type="file" id="fileInput" accept=".xlsx, .xls" onchange="handleFileUpload(event)">
+        </div>
+
+        <div class="legend">
+            <div class="legend-item"><div class="color-box" style="background: var(--accent-yellow);"></div><span>机房星云 (聚类加深)</span></div>
+            <div class="legend-item"><div class="color-box" style="background: var(--accent-red);"></div><span>站点星云 (聚类加深)</span></div>
+        </div>
+        
+        <div id="status-bar">面板将在 5s 后自动收起</div>
+    </div>
+    <div id="panel-toggle">⚙️</div>
+</div>
+
+<div id="tooltip"></div>
+<div id="loader"><div class="spinner"></div><p id="loader-text" style="margin-top: 20px; font-weight: 900; color: #2f3640;">星云算法计算中...</p></div>
+
+<script>
+    // --- 坐标转换算法 ---
+    const CoordTransform = {
+        PI: 3.1415926535897932384626, EE: 0.00669342162296594323, A: 6378137.0,
+        bd09togcj02: function(bd_lon, bd_lat) {
+            var x = bd_lon - 0.0065, y = bd_lat - 0.006;
+            var z = Math.sqrt(x * x + y * y) - 0.00002 * Math.sin(y * this.PI);
+            var theta = Math.atan2(y, x) - 0.000003 * Math.cos(x * this.PI);
+            return [z * Math.cos(theta), z * Math.sin(theta)];
+        },
+        gcj02towgs84: function(lng, lat) {
+            var dlat = this.transformlat(lng - 105.0, lat - 35.0), dlng = this.transformlng(lng - 105.0, lat - 35.0);
+            var radlat = lat / 180.0 * this.PI, magic = Math.sin(radlat);
+            magic = 1 - this.EE * magic * magic;
+            var sqrtmagic = Math.sqrt(magic);
+            dlat = (dlat * 180.0) / ((this.A * (1 - this.EE)) / (magic * sqrtmagic) * this.PI);
+            dlng = (dlng * 180.0) / (this.A / sqrtmagic * Math.cos(radlat) * this.PI);
+            return [lng - dlng, lat - dlat];
+        },
+        transformlat: function(lng, lat) {
+            var ret = -100.0 + 2.0 * lng + 3.0 * lat + 0.2 * lat * lat + 0.1 * lng * lat + 0.2 * Math.sqrt(Math.abs(lng));
+            ret += (20.0 * Math.sin(6.0 * lng * this.PI) + 20.0 * Math.sin(2.0 * lng * this.PI)) * 2.0 / 3.0;
+            ret += (20.0 * Math.sin(lat * this.PI) + 40.0 * Math.sin(lat / 3.0 * this.PI)) * 2.0 / 3.0;
+            ret += (160.0 * Math.sin(lat / 12.0 * this.PI) + 320 * Math.sin(lat * this.PI / 30.0)) * 2.0 / 3.0;
+            return ret;
+        },
+        transformlng: function(lng, lat) {
+            var ret = 300.0 + lng + 2.0 * lat + 0.1 * lng * lng + 0.1 * lng * lat + 0.1 * Math.sqrt(Math.abs(lng));
+            ret += (20.0 * Math.sin(6.0 * lng * this.PI) + 20.0 * Math.sin(2.0 * lng * this.PI)) * 2.0 / 3.0;
+            ret += (20.0 * Math.sin(lng * this.PI) + 40.0 * Math.sin(lng / 3.0 * this.PI)) * 2.0 / 3.0;
+            ret += (150.0 * Math.sin(lng / 12.0 * this.PI) + 300.0 * Math.sin(lng / 30.0 * this.PI)) * 2.0 / 3.0;
+            return ret;
+        }
+    };
+
+    // --- 地图初始化 ---
+    const baseLayers = {
+        "标准": L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'),
+        "卫星": L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'),
+        "深色": L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png')
+    };
+    const map = L.map('map', { center: [34.7466, 113.6253], zoom: 15, layers: [baseLayers["标准"]], zoomControl: false });
+    L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+    function switchMap(type) {
+        Object.values(baseLayers).forEach(l => map.removeLayer(l));
+        baseLayers[type].addTo(map);
+        document.querySelectorAll('.map-opt').forEach(el => el.classList.toggle('active', el.innerText === type));
+    }
+
+    let dataA = []; let dataB = [];
+    // 调优透明度：A层 0.85, B层 0.7 (增强可见度)
+    const overlayA = L.imageOverlay('', [[0,0],[0,0]], { opacity: 0.85, interactive: false, zIndex: 10 }).addTo(map);
+    const overlayB = L.imageOverlay('', [[0,0],[0,0]], { opacity: 0.7, interactive: false, zIndex: 20 }).addTo(map);
+
+    // --- 星云扇区渲染算法 ---
+    function render() {
+        if (dataA.length === 0 && dataB.length === 0) return;
+        const bounds = map.getBounds(); const size = map.getSize();
+        overlayA.setBounds(bounds); overlayB.setBounds(bounds);
+        const canvasA = document.createElement('canvas'); canvasA.width = size.x; canvasA.height = size.y;
+        const canvasB = document.createElement('canvas'); canvasB.width = size.x; canvasB.height = size.y;
+        const ctxA = canvasA.getContext('2d'); const ctxB = canvasB.getContext('2d');
+        
+        ctxA.fillStyle = 'rgba(240, 240, 240, 0.05)'; ctxA.fillRect(0, 0, size.x, size.y);
+        
+        const r = getPixelRadius(200);
+        
+        // 渲染逻辑：计算扇区密度并加深颜色
+        const drawNebula = (ctx, data, colorRGB) => {
+            data.forEach(p => {
+                const pt = map.latLngToContainerPoint([p.lat, p.lng]);
+                
+                // 扇区密度检测：统计周围 500m 内的同类点
+                const neighbors = data.filter(n => {
+                    const dist = Math.sqrt(Math.pow(n.lat - p.lat, 2) + Math.pow(n.lng - p.lng, 2));
+                    return dist < 0.005; // 约 500m
+                }).length;
+
+                // 动态浓度权重：点位越多，Alpha 越高，且中心更实
+                const weight = Math.min(1, 0.4 + (neighbors / 20)); 
+                
+                const g = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, r);
+                g.addColorStop(0, `rgba(${colorRGB}, ${weight})`);
+                g.addColorStop(0.4, `rgba(${colorRGB}, ${weight * 0.7})`);
+                g.addColorStop(1, `rgba(${colorRGB}, 0)`);
+                
+                ctx.fillStyle = g;
+                ctx.beginPath();
+                // 模拟 16 边形平滑感
+                ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+                ctx.fill();
+            });
+        };
+
+        drawNebula(ctxA, dataA, "0,0,0"); // 机房：黑
+        drawNebula(ctxB, dataB, "255,0,0"); // 站点：红
+        
+        overlayA.setUrl(canvasA.toDataURL());
+        overlayB.setUrl(canvasB.toDataURL());
+        clearMarkers(); drawMarkers();
+    }
+
+    let markers = [];
+    function clearMarkers() { markers.forEach(m => map.removeLayer(m)); markers = []; }
+    function drawMarkers() {
+        const z = map.getZoom(); const s = Math.max(2.5, z - 10.5);
+        dataA.forEach(p => markers.push(L.circleMarker([p.lat, p.lng], { radius: s, color: '#fbc531', weight: 3, fillOpacity: 0.4, fillColor: '#fbc531' }).addTo(map)));
+        dataB.forEach(p => markers.push(L.circleMarker([p.lat, p.lng], { radius: s+1, color: '#ff4d4d', weight: 3, fillOpacity: 0.4, fillColor: '#ff4d4d' }).addTo(map)));
+    }
+    function getPixelRadius(m) {
+        const c = map.getCenter(); const pC = map.latLngToContainerPoint(c);
+        const pR = map.latLngToContainerPoint(L.latLng(c.lat + (m/111320), c.lng));
+        return Math.abs(pR.y - pC.y);
+    }
+
+    // --- 智能面板交互 ---
+    const container = document.getElementById('panel-container');
+    let hideTimer = null;
+    function resetTimer() {
+        clearTimeout(hideTimer);
+        container.classList.remove('collapsed');
+        hideTimer = setTimeout(() => container.classList.add('collapsed'), 5000);
+    }
+    container.addEventListener('mouseenter', () => clearTimeout(hideTimer));
+    container.addEventListener('mouseleave', resetTimer);
+    document.getElementById('panel-toggle').addEventListener('click', () => { container.classList.remove('collapsed'); resetTimer(); });
+    resetTimer();
+
+    // --- 智能识别逻辑 ---
+    async function smartFix(points) {
+        if (points.length === 0) return points;
+        const sample = points.slice(0, 3);
+        let bestType = 'WGS84', maxScore = -1;
+        for (let type of ['WGS84', 'GCJ02', 'BD09']) {
+            let score = 0;
+            for (let p of sample) {
+                let lng = p.lng, lat = p.lat;
+                if (type === 'BD09') { let g = CoordTransform.bd09togcj02(lng, lat); let w = CoordTransform.gcj02towgs84(g[0], g[1]); lng = w[0]; lat = w[1]; }
+                else if (type === 'GCJ02') { let w = CoordTransform.gcj02towgs84(lng, lat); lng = w[0]; lat = w[1]; }
+                try {
+                    const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=10`);
+                    const data = await res.json();
+                    if (p.address && (data.display_name.includes(p.address.substring(0,2)) || data.display_name.includes(data.address.city || ""))) score++;
+                } catch(e) {}
+            }
+            if (score > maxScore) { maxScore = score; bestType = type; }
+        }
+        return points.map(p => {
+            let lng = p.lng, lat = p.lat;
+            if (bestType === 'BD09') { let g = CoordTransform.bd09togcj02(lng, lat); let w = CoordTransform.gcj02towgs84(g[0], g[1]); lng = w[0]; lat = w[1]; }
+            else if (bestType === 'GCJ02') { let w = CoordTransform.gcj02towgs84(lng, lat); lng = w[0]; lat = w[1]; }
+            return { ...p, lat, lng };
+        });
+    }
+
+    function handleFileUpload(event) {
+        const file = event.target.files[0]; if (!file) return;
+        showLoader("星云算法正在对齐坐标系...");
+        const reader = new FileReader();
+        reader.onload = async function(e) {
+            const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' });
+            const parse = (n) => XLSX.utils.sheet_to_json(wb.Sheets[n] || {}).map(r => ({ lat: parseFloat(r.lat), lng: parseFloat(r.lng), address: r.address || "" })).filter(r => !isNaN(r.lat));
+            dataA = await smartFix(parse("机房数据"));
+            dataB = await smartFix(parse("站点数据"));
+            if (dataA.length + dataB.length > 0) map.fitBounds(L.latLngBounds([...dataA, ...dataB].map(p => [p.lat, p.lng])));
+            render(); hideLoader();
+        };
+        reader.readAsArrayBuffer(file);
+    }
+
+    function downloadTemplate() {
+        const wb = XLSX.utils.book_new();
+        const h = [["name", "lat", "lng", "address"]];
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(h.concat([["机房1", 34.746, 113.625, "郑州"]])), "机房数据");
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(h.concat([["站点1", 34.747, 113.626, "郑州"]])), "站点数据");
+        XLSX.writeFile(wb, "机房站点分析模板_星云版.xlsx");
+    }
+
+    function generateTestData() {
+        showLoader("生成星云模拟数据...");
+        const c = map.getCenter(); dataA = []; dataB = [];
+        for(let i=0; i<60; i++) dataA.push({ lat: c.lat + (Math.random()-0.5)*0.02, lng: c.lng + (Math.random()-0.5)*0.02 });
+        for(let i=0; i<400; i++) dataB.push({ lat: c.lat + (Math.random()-0.5)*0.025, lng: c.lng + (Math.random()-0.5)*0.025 });
+        render(); hideLoader();
+    }
+
+    function showLoader(t) { document.getElementById('loader-text').innerText = t; document.getElementById('loader').style.display = 'flex'; }
+    function hideLoader() { document.getElementById('loader').style.display = 'none'; }
+
+    // --- 交互浮窗 ---
+    const tooltip = document.getElementById('tooltip');
+    map.on('mousemove', (e) => {
+        const ll = e.latlng; tooltip.style.display = 'block';
+        tooltip.style.left = (e.originalEvent.pageX + 20) + 'px'; tooltip.style.top = (e.originalEvent.pageY + 20) + 'px';
+        const circle = turf.circle([ll.lng, ll.lat], 0.564, { units: 'kilometers' });
+        const cA = dataA.filter(p => turf.booleanPointInPolygon([p.lng, p.lat], circle)).length;
+        const cB = dataB.filter(p => turf.booleanPointInPolygon([p.lng, p.lat], circle)).length;
+        
+        tooltip.innerHTML = `
+            <div class="tooltip-addr" id="tooltip-addr">正在解析地址...</div>
+            <div class="tooltip-subaddr">${ll.lng.toFixed(5)}, ${ll.lat.toFixed(5)}</div>
+            <div class="stat-grid">
+                <div class="stat-card"><span class="stat-val" style="color:var(--accent-yellow)">${cA}</span><span class="stat-label">机房</span></div>
+                <div class="stat-card"><span class="stat-val" style="color:var(--accent-red)">${cB}</span><span class="stat-label">站点</span></div>
+            </div>
+            <div class="stat-card" style="margin-top:16px; background:var(--accent-blue); color:white; border:none;">
+                <span class="stat-val">${cA>0?(cB/cA).toFixed(2):'N/A'}</span><span class="stat-label" style="color:rgba(255,255,255,0.8)">平均承载比</span>
+            </div>
+        `;
+        debounceReverseGeocode(ll.lat, ll.lng);
+    });
+
+    let geocodeTimer = null;
+    function debounceReverseGeocode(lat, lng) {
+        clearTimeout(geocodeTimer);
+        geocodeTimer = setTimeout(() => {
+            fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`, { headers: { 'Accept-Language': 'zh-CN' } })
+            .then(r => r.json()).then(d => {
+                const a = d.address;
+                const addr = `${a.city||a.province||""} ${a.suburb||a.district||""} ${a.road||""}`.trim();
+                const el = document.getElementById('tooltip-addr');
+                if (el) el.innerText = addr || "未知位置";
+            }).catch(() => {
+                const el = document.getElementById('tooltip-addr');
+                if (el) el.innerText = "定位服务繁忙";
+            });
+        }, 600);
+    }
+
+    map.on('moveend', render); map.on('zoomend', render);
+</script>
+</body>
+</html>
